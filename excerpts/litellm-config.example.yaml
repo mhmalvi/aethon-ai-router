@@ -1,0 +1,105 @@
+# Gateway policy (LiteLLM proxy) -- sanitized excerpt of the production config.
+#
+# Removed: provider credentials (supplied via environment / env_file, never in
+# this file), observability callbacks, legacy chat/code aliases, raw model
+# passthroughs, and most of the dated measurement notes. Model ids and the
+# timeout/retry/fallback structure are as deployed.
+#
+# Changing where a task class runs is a YAML edit + gateway restart, with zero
+# pipeline code changes.
+model_list:
+  # ---- local legs (Ollama on a 4 GB GPU) ----
+  # Rescue leg for task.judgment and cloud-flash: must be time-bounded, because a
+  # fallback destination shares the client budget of the call it rescues.
+  - model_name: aethon-fast
+    litellm_params: { model: ollama_chat/llama3.2:3b, api_base: http://ollama:11434, max_retries: 1, timeout: 25 }
+
+  # ---- task classes (what pipelines call) ----
+  # timeout 8 bounds one attempt well above normal local latency; max_retries 1
+  # keeps one retry for a transient hiccup without paying for a third attempt
+  # against a dead server before the router fails over.
+  - model_name: task.classify
+    litellm_params: { model: ollama_chat/llama3.2:3b, api_base: http://ollama:11434, max_retries: 1, timeout: 8 }
+  - model_name: task.extract
+    litellm_params: { model: ollama_chat/llama3.2:3b, api_base: http://ollama:11434, max_retries: 1, timeout: 8 }
+  # No fallback on purpose: a chat model cannot serve an embeddings request.
+  - model_name: task.embed
+    litellm_params: { model: ollama/bge-m3, api_base: http://ollama:11434 }
+  - model_name: task.vision
+    litellm_params: { model: ollama_chat/qwen2.5vl:7b, api_base: http://ollama:11434, max_retries: 1, timeout: 30 }
+  # Internal judgment: cloud first, degrades to local so internal work survives an outage.
+  - model_name: task.judgment
+    litellm_params:
+      model: openrouter/deepseek/deepseek-v4.1-flash
+      extra_body: { reasoning: { enabled: false } }
+      max_retries: 1
+      timeout: 12
+  # Cloud-first mechanical work whose answers reach an employer: never local.
+  - model_name: task.extract-cloud
+    litellm_params:
+      model: openrouter/deepseek/deepseek-v4.1-flash
+      extra_body: { reasoning: { enabled: false } }
+      max_retries: 1
+      timeout: 30
+  - model_name: task.ocr
+    litellm_params:
+      model: openrouter/deepseek/deepseek-v4.1-flash
+      extra_body: { reasoning: { enabled: false } }
+      max_retries: 1
+      timeout: 30
+  # Brand copy = anything a customer or employer reads. CLOUD ONLY. If every
+  # cloud leg fails the client hands the prompt to a headless Claude CLI call
+  # outside the gateway, and otherwise RAISES.
+  # Budget: 2 attempts x (25 + 25 + 20) = 140 s < brand_copy's 180 s client budget.
+  - model_name: task.brand-copy
+    litellm_params: { model: openrouter/anthropic/claude-haiku-5.5, max_retries: 1, timeout: 25 }
+  - model_name: cloud-brand-claude
+    litellm_params: { model: openrouter/anthropic/claude-sonnet-5.5, max_retries: 1, timeout: 25 }
+  # Own alias, not cloud-deepseek: that one chains to cloud-flash -> LOCAL.
+  - model_name: cloud-brand-deepseek
+    litellm_params:
+      model: openrouter/deepseek/deepseek-v4.1-flash
+      extra_body: { reasoning: { enabled: false } }
+      max_retries: 1
+      timeout: 20
+
+  # ---- cloud tiers (explicit escalation targets + fallback destinations) ----
+  # Alias names survived a provider retirement: the models behind them changed,
+  # no call site did.
+  - model_name: cloud-flash
+    litellm_params: { model: openrouter/anthropic/claude-haiku-5.5, max_retries: 1, timeout: 20 }
+  - model_name: cloud-mechanical        # classify/extract escalation target
+    litellm_params: { model: openrouter/mistralai/mistral-small-3.2-24b-instruct, max_retries: 1, timeout: 12 }
+  - model_name: cloud-deepseek
+    litellm_params:
+      model: openrouter/deepseek/deepseek-v4.1-flash
+      extra_body: { reasoning: { enabled: false } }
+      max_retries: 1
+      timeout: 20
+
+litellm_settings:
+  drop_params: true
+  # GLOBAL retry count governs the router's retry-before-fallback decision
+  # (per-model max_retries does not). Was 2; each attempt against a dead local
+  # server paid retry backoff, which pushed failover past the client timeout.
+  num_retries: 1
+  request_timeout: 600
+  turn_off_message_logging: true   # traces carry metadata only, never prompt text
+
+router_settings:
+  routing_strategy: simple-shuffle
+  fallbacks:
+    # mechanical work degrades LOCAL -> CLOUD (cheap leg first)
+    - task.classify: ["cloud-mechanical", "cloud-flash"]
+    - task.extract: ["cloud-mechanical", "cloud-flash"]
+    - task.vision: ["cloud-flash"]
+    - task.extract-cloud: ["cloud-mechanical", "cloud-flash"]
+    - task.ocr: ["cloud-mechanical", "cloud-flash"]
+    # internal judgment degrades CLOUD -> LOCAL
+    - task.judgment: ["cloud-flash", "aethon-fast"]
+    - cloud-flash: ["cloud-deepseek", "aethon-fast"]
+    - cloud-mechanical: ["cloud-flash"]
+    - cloud-deepseek: ["cloud-flash"]
+    # brand copy: OpenRouter legs only, never local
+    - task.brand-copy: ["cloud-brand-claude", "cloud-brand-deepseek"]
+    # task.embed intentionally has NO fallback entry.
