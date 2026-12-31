@@ -114,6 +114,10 @@ python3 -m pytest excerpts -q
 - Langfuse (metadata-only traces)
 - PyYAML + pytest for policy guard tests
 
+## Packaged kits
+
+Packaged kits and guides for running AI automations are on our Gumroad store: [aaethon.gumroad.com](https://aaethon.gumroad.com/?utm_source=github&utm_medium=readme&utm_campaign=aethon-ai-router). Some are free.
+
 ## About
 
 Built and operated by Muhammad H.M. Alvi, Founding AI Engineer, Aethon Automation Solutions. Contact: info@aethonautomation.com · https://github.com/mhmalvi
