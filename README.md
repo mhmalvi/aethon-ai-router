@@ -7,6 +7,8 @@ A local-first LLM routing spine: every pipeline on the server asks for a *kind o
 
 Status: running in production on a self-hosted server since July 2026.
 
+**Case study** (problem, build, screens and honest result): [aethonautomation.com/work/ai-model-router](https://aethonautomation.com/work/ai-model-router)
+
 ## Problem
 
 A single server runs many independent automation pipelines (outreach, job applications, content, inbox triage), each in its own Python virtualenv and each calling LLM vendors directly. That made three things hard. Cost: cheap mechanical work (yes/no gates, label menus, JSON extraction) went to paid cloud models. Availability: when a cloud vendor's prepaid balance ran out, every pipeline failed at once. Risk: an earlier "use local models" helper made each author opt in through environment flags that defaulted to off, so almost nothing used it. Where something did fall back to a small local model, it could put fluent, wrong text in front of an employer under the operator's name. The fix had to work from every venv, keep employer-facing text off local models, and let an operator move a whole class of work between vendors without touching pipeline code.
